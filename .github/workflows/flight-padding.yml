@@ -1,0 +1,56 @@
+name: Check camera padding during a flight
+
+on:
+  push:
+    branches: [ci/verify-flight-padding]
+
+permissions:
+  contents: read
+
+env:
+  BASE: 7f8c5489e12a60171e63d2b6e505aec03a39c355
+  TESTS: 3a2dbaef7ca0ba894ba238e2adb767305fd4d185
+  GOMAXPROCS: '2'
+  RAYON_NUM_THREADS: '2'
+  VITEST_MAX_WORKERS: '2'
+
+jobs:
+  reproduce:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TESTS }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .nvmrc
+      - name: Verify the only change is in the camera test
+        run: |
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git diff --name-only "$BASE" "$TESTS")" = src/ui/camera.test.ts
+          git diff --check "$BASE" "$TESTS"
+      - run: npm ci --no-audit --no-fund
+      - name: Confirm both new tests fail before the fix
+        run: |
+          if npm run test-unit -- src/ui/camera.test.ts -t setPadding --maxWorkers=1 --reporter=json --outputFile=baseline.json; then
+            echo "Expected the two new regressions on the unmodified camera"
+            exit 1
+          fi
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const result = require('./baseline.json');
+          const failed = result.testResults.flatMap(test => test.assertionResults)
+            .filter(test => test.status === 'failed');
+          for (const test of failed) console.log(test.title, test.failureMessages.join('\n'));
+          assert.equal(result.numFailedTests, 2);
+          assert.deepEqual(failed.map(t => t.title).sort(), [
+            'an update to one edge leaves the other edges animating',
+            'changing padding during a flight keeps its destination and ends the movement once'
+          ]);
+          assert.ok(result.numPassedTests >= 3);
+          NODE
