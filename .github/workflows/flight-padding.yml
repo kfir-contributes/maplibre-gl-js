@@ -13,32 +13,43 @@ env:
   GOMAXPROCS: '2'
   RAYON_NUM_THREADS: '2'
   VITEST_MAX_WORKERS: '2'
+  PATCH: 1b3d7d13080b46d163b77d1c7bf8cd2bfdb46965
+  CI: 'true'
 
 jobs:
-  reproduce:
+  checks:
+    name: Camera regressions and full project checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 90
     env:
       PUPPETEER_SKIP_DOWNLOAD: 'true'
+      PUPPETEER_EXECUTABLE_PATH: /usr/bin/google-chrome
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ env.TESTS }}
-          fetch-depth: 2
+          ref: ${{ env.PATCH }}
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .nvmrc
-      - name: Verify the only change is in the camera test
+      - name: Check the exact source and browser
         run: |
-          test "$(git rev-parse HEAD^)" = "$BASE"
-          test "$(git diff --name-only "$BASE" "$TESTS")" = src/ui/camera.test.ts
-          git diff --check "$BASE" "$TESTS"
+          test "$(git rev-parse HEAD)" = "$PATCH"
+          test "$(git rev-parse HEAD^)" = "$TESTS"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
+          git diff --check "$BASE" "$PATCH"
+          git diff --stat "$BASE" "$PATCH"
+          "$PUPPETEER_EXECUTABLE_PATH" --version
       - run: npm ci --no-audit --no-fund
-      - name: Confirm both new tests fail before the fix
+      - name: Check all four regressions against the original implementation
         run: |
+          files="src/ui/camera.ts src/ui/camera_movement_scheduler.ts src/ui/map.ts"
+          trap 'git restore --worktree --source="$PATCH" -- $files' EXIT
+          git restore --worktree --source="$BASE" -- $files
+          test "$(git diff --name-only "$BASE")" = src/ui/camera.test.ts
           if npm run test-unit -- src/ui/camera.test.ts -t setPadding --maxWorkers=1 --reporter=json --outputFile=baseline.json; then
-            echo "Expected the two new regressions on the unmodified camera"
+            echo "Expected the four new regressions on the unmodified camera"
             exit 1
           fi
           node <<'NODE'
@@ -47,10 +58,86 @@ jobs:
           const failed = result.testResults.flatMap(test => test.assertionResults)
             .filter(test => test.status === 'failed');
           for (const test of failed) console.log(test.title, test.failureMessages.join('\n'));
-          assert.equal(result.numFailedTests, 2);
+          assert.equal(result.numFailedTests, 4);
           assert.deepEqual(failed.map(t => t.title).sort(), [
+            'a padding change from a move listener belongs only to its flight',
             'an update to one edge leaves the other edges animating',
-            'changing padding during a flight keeps its destination and ends the movement once'
+            'changing padding during a flight keeps its destination and ends the movement once',
+            'keeps the zoom anchor in place when the animated padding changes'
           ]);
           assert.ok(result.numPassedTests >= 3);
           NODE
+      - name: Test the fix with the camera and scheduler suites
+        if: ${{ !cancelled() }}
+        run: |
+          git diff --exit-code
+          npm run test-unit -- src/ui/camera.test.ts src/ui/camera_movement_scheduler.test.ts --maxWorkers=1
+      - run: npm run build-dist
+        if: ${{ !cancelled() }}
+      - run: npm run typecheck
+        if: ${{ !cancelled() }}
+      - run: npm run lint -- --max-warnings 0
+        if: ${{ !cancelled() }}
+      - run: npm run lint-css
+        if: ${{ !cancelled() }}
+      - run: xvfb-run -a npm run test-unit -- --maxWorkers=2
+        if: ${{ !cancelled() }}
+      - run: xvfb-run -a npm run test-integration -- --maxWorkers=1
+        if: ${{ !cancelled() }}
+      - run: npm run test-build -- --maxWorkers=1
+        if: ${{ !cancelled() }}
+
+  render:
+    name: All render fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+      PUPPETEER_EXECUTABLE_PATH: /usr/bin/google-chrome
+      RENDER_TEST_CONCURRENCY: '1'
+      SPLIT_COUNT: '6'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PATCH }}
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .nvmrc
+      - name: Prepare the project fonts and check Chrome
+        run: |
+          "$PUPPETEER_EXECUTABLE_PATH" --version
+          sudo apt-get -qq update
+          sudo apt-get install -qy --no-install-recommends fonts-noto-cjk fonts-noto-core fonts-noto-mono
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build-dist
+      - name: Run each upstream render partition once
+        run: |
+          result=0
+          for part in 0 1 2 3 4 5; do
+            echo "::group::Render partition $part"
+            CURRENT_SPLIT_INDEX="$part" xvfb-run -a npm run test-render -- --run --maxWorkers=1 || result=1
+            echo "::endgroup::"
+          done
+          exit "$result"
+
+  windows:
+    name: Windows camera and scheduler
+    needs: checks
+    if: ${{ !cancelled() }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PATCH }}
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci --no-audit --no-fund
+      - run: npm run test-unit -- src/ui/camera.test.ts src/ui/camera_movement_scheduler.test.ts --maxWorkers=1
