@@ -519,6 +519,39 @@ describe('setRoll', () => {
 });
 
 describe('setPadding', () => {
+    test('changing padding during a flight keeps its destination and ends the movement once', () => {
+        const {camera, queue} = createCamera();
+        const now = vi.spyOn(timeControl, 'now').mockReturnValue(0);
+        const onMoveEnd = vi.fn();
+        camera.on('moveend', onMoveEnd);
+
+        camera.flyTo({center: [7, 47], zoom: 4, duration: 100});
+        now.mockReturnValue(50);
+        queue.run();
+        camera.setPadding({left: 80});
+
+        expect(camera.getPadding().left).toBe(80);
+
+        now.mockReturnValue(100);
+        queue.run();
+        expect(fixedLngLat(camera.getCenter())).toEqual({lng: 7, lat: 47});
+        expect(onMoveEnd).toHaveBeenCalledTimes(1);
+    });
+
+    test('an update to one edge leaves the other edges animating', () => {
+        const {camera, queue} = createCamera();
+        const now = vi.spyOn(timeControl, 'now').mockReturnValue(0);
+
+        camera.easeTo({padding: {left: 100, top: 40}, duration: 100});
+        now.mockReturnValue(50);
+        queue.run();
+        camera.setPadding({left: 20});
+        now.mockReturnValue(100);
+        queue.run();
+
+        expect(camera.getPadding()).toEqual({left: 20, top: 40, right: 0, bottom: 0});
+    });
+
     test('sets padding', () => {
         const {camera} = createCamera();
         const padding = {left: 300, top: 100, right: 50, bottom: 10};
