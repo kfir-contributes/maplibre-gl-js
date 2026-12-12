@@ -1309,9 +1309,10 @@ export class Map extends Evented<MapEventType> {
     /**
      * Sets the padding in pixels around the viewport.
      *
-     * Equivalent to `jumpTo({padding: padding})`.
+     * During a camera animation, the specified edges change immediately and stay fixed for the rest of
+     * the animation. A change fires `move` without starting a new movement.
      *
-     * Triggers the following events: `movestart` and `moveend`.
+     * At rest this is equivalent to `jumpTo({padding})` and fires `movestart`, `move` and `moveend`.
      *
      * @param padding - The desired padding.
      * @param eventData - Additional properties to be added to event objects of events triggered by this method.

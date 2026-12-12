@@ -612,8 +612,39 @@ export class Camera extends Evented<MapEventType> {
     getPadding(): PaddingOptions { return {...this.renderedState.padding}; }
 
     setPadding(padding: PaddingOptions, eventData?: any): this {
-        this.jumpTo({padding}, eventData);
+        if (!this.isMoving()) return this.jumpTo({padding}, eventData);
+        this._scheduler.setPadding(padding, eventData);
         return this;
+    }
+
+    /**
+     * Keeps edges set during this segment fixed while the other edges continue to animate.
+     * When the screen center moves, an anchored zoom keeps its geographic anchor at the same pixel.
+     */
+    private _createAnimationPadding(around?: LngLat, aroundPoint?: Point): {
+        apply: (frame: CameraViewState) => CameraViewState;
+        update: (padding: PaddingOptions) => boolean;
+    } {
+        let fixed: PaddingOptions;
+
+        const apply = (frame: CameraViewState) => {
+            if (!fixed) return frame;
+            const padded = setPadding(frame, this.context, {...frame.padding, ...fixed});
+            if (padded === frame || !around) return padded;
+            return getCameraSolver(this.context).setLocationAtPoint(padded, this.context, around, aroundPoint);
+        };
+
+        return {
+            apply,
+            update: (padding) => {
+                fixed = {...fixed, ...padding};
+                const view = this._viewForUpdate();
+                const padded = apply(view);
+                if (padded === view) return false;
+                this.applyUpdatedState(padded);
+                return true;
+            }
+        };
     }
 
     rotateTo(bearing: number, options?: EaseToOptions, eventData?: any): this {
@@ -938,11 +969,13 @@ export class Camera extends Evented<MapEventType> {
         });
 
         const elevationHandler = this._createElevationEase(view, easeMotion.elevationCenter, options.freezeElevation);
+        const animationPadding = this._createAnimationPadding(around, aroundPoint);
 
         this._scheduler.scheduleSegment({
+            onPadding: animationPadding.update,
             onFrame: (k) => {
                 const frame = easeMotion.easeFunc(this._viewForUpdate(), this.context, k);
-                this.applyUpdatedState(elevationHandler.easeFunc(frame, k));
+                this.applyUpdatedState(animationPadding.apply(elevationHandler.easeFunc(frame, k)));
             },
             onFinish: () => this._finishAnimationElevation(options.freezeElevation)
         }, {
@@ -1360,9 +1393,9 @@ export class Camera extends Evented<MapEventType> {
         const padding = (options.padding !== undefined ? options.padding : view.padding) as PaddingOptions;
 
         const offsetAsPoint = Point.convert(options.offset);
-        let pointAtOffset = getCenterPoint(view).add(offsetAsPoint);
+        const startPointAtOffset = getCenterPoint(view).add(offsetAsPoint);
         const projectedCamera = this._projectState(view);
-        const locationAtOffset = getCameraMath(projectedCamera).screenPointToLocation(projectedCamera, this.context.worldCoordinateHelper, pointAtOffset);
+        const locationAtOffset = getCameraMath(projectedCamera).screenPointToLocation(projectedCamera, this.context.worldCoordinateHelper, startPointAtOffset);
 
         const flyToMotion = getCameraMotions(this.context).flyTo(view, this.context, {
             bearing,
@@ -1457,8 +1490,10 @@ export class Camera extends Evented<MapEventType> {
         const paddingChanging = !isPaddingEqual(view.padding, padding);
 
         const elevationHandler = this._createElevationEase(view, flyToMotion.targetCenter, options.freezeElevation);
+        const animationPadding = this._createAnimationPadding();
 
         this._scheduler.scheduleSegment({
+            onPadding: animationPadding.update,
             onFrame: (k) => {
                 const context = this.context;
                 let frame = this._viewForUpdate();
@@ -1469,14 +1504,11 @@ export class Camera extends Evented<MapEventType> {
                 if (rotating) frame = setBearing(frame, interpolates.number(startBearing, bearing, k));
                 if (pitching) frame = setPitch(frame, interpolates.number(startPitch, pitch, k));
                 if (rolling) frame = setRoll(frame, interpolates.number(startRoll, roll, k));
-                if (paddingChanging) {
-                    frame = interpolatePadding(frame, context, startPadding, padding, k);
-                    // The center point moves with the padding, and the offset point with it.
-                    pointAtOffset = getCenterPoint(frame).add(offsetAsPoint);
-                }
+                if (paddingChanging) frame = interpolatePadding(frame, context, startPadding, padding, k);
 
+                const pointAtOffset = frame.padding === startPadding ? startPointAtOffset : getCenterPoint(frame).add(offsetAsPoint);
                 frame = flyToMotion.easeFunc(frame, context, k, scale, centerFactor, pointAtOffset);
-                this.applyUpdatedState(elevationHandler.easeFunc(frame, k));
+                this.applyUpdatedState(animationPadding.apply(elevationHandler.easeFunc(frame, k)));
             },
             onFinish: () => this._finishAnimationElevation(options.freezeElevation)
         }, {

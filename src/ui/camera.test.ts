@@ -552,6 +552,41 @@ describe('setPadding', () => {
         expect(camera.getPadding()).toEqual({left: 20, top: 40, right: 0, bottom: 0});
     });
 
+    test('keeps the zoom anchor in place when the animated padding changes', () => {
+        const {camera, queue} = createCamera(null, false, {center: [7, 47], zoom: 5});
+        const now = vi.spyOn(timeControl, 'now').mockReturnValue(0);
+        const point: PointLike = [230, 200];
+        const around = camera.unproject(point);
+
+        camera.easeTo({around, zoom: 7, padding: {top: 48}, duration: 100});
+        now.mockReturnValue(40);
+        queue.run();
+        camera.setPadding({left: 80});
+        expect(fixedLngLat(camera.unproject(point))).toEqual(fixedLngLat(around));
+
+        now.mockReturnValue(100);
+        queue.run();
+        expect(fixedLngLat(camera.unproject(point))).toEqual(fixedLngLat(around));
+    });
+
+    test('a padding change from a move listener belongs only to its flight', () => {
+        const {camera, queue} = createCamera();
+        const now = vi.spyOn(timeControl, 'now').mockReturnValue(0);
+        const onMove = vi.fn();
+        camera.on('move', onMove);
+        camera.once('move', () => camera.setPadding({left: 80}, {source: 'sidebar'}));
+
+        camera.flyTo({center: [7, 47], zoom: 4, duration: 100});
+        now.mockReturnValue(50);
+        queue.run();
+        expect(onMove).toHaveBeenLastCalledWith(expect.objectContaining({source: 'sidebar'}));
+        expect(camera.isMoving()).toBe(true);
+        camera.stop();
+        camera.easeTo({padding: {left: 10}, duration: 0});
+
+        expect(camera.getPadding().left).toBe(10);
+    });
+
     test('sets padding', () => {
         const {camera} = createCamera();
         const padding = {left: 300, top: 100, right: 50, bottom: 10};

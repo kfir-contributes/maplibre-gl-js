@@ -3,6 +3,7 @@ import {Evented} from '../util/evented.ts';
 import {MapMovementEvent} from './events.ts';
 
 import type {MapEventType} from './events.ts';
+import type {PaddingOptions} from '../geo/edge_insets.ts';
 import type {TaskID} from '../util/task_queue.ts';
 
 /**
@@ -35,6 +36,8 @@ export interface MovementSegment {
      * frame is done.
      */
     onFrame(k: number): void;
+    /** Changes the segment's padding and reports whether the camera moved. */
+    onPadding?(padding: PaddingOptions): boolean;
     /** Runs once when the segment ends, whether it ran to the end or something interrupted it. */
     onFinish(): void;
 }
@@ -153,6 +156,14 @@ export class CameraMovementScheduler extends Evented<MapEventType> {
             return;
         }
         this._requestRenderFrame();
+        this._deliverPendingEvents();
+    }
+
+    /** A change of padding is part of the current movement and follows the events already queued for its frame. */
+    setPadding(padding: PaddingOptions, eventData?: Record<string, unknown>): void {
+        const scheduled = this._currentSegment;
+        if (!scheduled?.segment.onPadding?.(padding)) return;
+        this._pendingEvents.push({event: new MapMovementEvent('move', eventData), frameSegment: scheduled});
         this._deliverPendingEvents();
     }
 
